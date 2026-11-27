@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API myNativ · Carnet de voyage mobile</title>
+<style>
+:root{color-scheme:light;--ink:#16302e;--muted:#435c59;--accent:#086457;--line:#ccddd8}
+*{box-sizing:border-box}
+body{margin:0;background:#f4f8f6;color:var(--ink);font:1rem/1.65 system-ui,sans-serif}
+header,main,footer{width:min(100% - 2rem,58rem);margin:auto}
+header{padding:3rem 0 1rem}
+h1,h2,h3{line-height:1.2}
+h1{font-size:clamp(2rem,6vw,3.7rem);margin:.35rem 0}
+h2{margin-top:0}
+a{color:var(--accent);text-underline-offset:.2em}
+nav{display:flex;flex-wrap:wrap;gap:.35rem 1.15rem;margin:1.25rem 0}
+section{background:white;border:1px solid var(--line);border-radius:1rem;padding:clamp(1rem,4vw,2rem);margin:0 0 1rem;scroll-margin-top:1rem}
+code{font: .93em ui-monospace,monospace;overflow-wrap:anywhere}
+pre{background:#153431;color:#f3fffa;padding:1rem;border-radius:.55rem;overflow:auto;line-height:1.55}
+pre code{overflow-wrap:normal}
+dt{font-weight:650;margin-top:.65rem}
+dd{margin-left:0}
+footer,.subtitle{color:var(--muted)}
+footer{padding:0 0 2rem}
+@media print{body{background:white}header{padding-top:0}section{border:0;padding:0}pre{background:#eee;color:#111;white-space:pre-wrap;break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+  <p class="subtitle">myNativ · API voyageurs v1</p>
+  <h1>Carnet de voyage mobile</h1>
+  <p>Guide d’intégration du parcours connecté, de l’obtention des jetons à l’affichage de l’itinéraire et des documents de voyage. Les exemples de réponse JSON utilisent des données fictives et présentent les champs utiles au parcours mobile.</p>
+  <nav aria-label="Sommaire">
+    <a href="#flux">Parcours</a><a href="#connexion">Connexion</a><a href="#profil">Profil</a><a href="#detail">Détail</a><a href="#carnet">Carnet</a><a href="#galaxy">Galaxy</a><a href="#erreurs">Erreurs</a><a href="#sources">Sources</a>
+  </nav>
+</header>
+<main>
+<section id="flux">
+  <h2>Parcours et en-têtes</h2>
+  <ol>
+    <li>Obtenir les jetons auprès de myNativ.</li>
+    <li>Charger le profil et sélectionner une entrée de <code>travels[]</code>.</li>
+    <li>Charger le détail avec son <code>commercial_id</code> et lire <code>data.galaxy_quotation_id</code>.</li>
+    <li>À l’ouverture du carnet, charger ses rubriques et l’itinéraire Galaxy en parallèle lorsque les deux identifiants sont disponibles. Si l’identifiant Galaxy est absent, charger uniquement les rubriques du carnet.</li>
+  </ol>
+  <p>Préfixer tous les chemins par l’URL HTTPS de l’API myNativ de l’environnement cible. Configurer le domaine complet de la marque séparément pour l’en-tête <code>Origin</code>.</p>
+  <pre><code>Authorization: Bearer &lt;access_token&gt;
+Accept: application/json
+Origin: https://&lt;domaine-marque&gt;</code></pre>
+  <p>Envoyer ces en-têtes aux appels 2 à 5. Le middleware <code>travelers_api</code> des appels 2 à 4 résout la marque à partir de l’hôte d’<code>Origin</code>, avec <code>Referer</code> comme solution de repli si l’en-tête est absent. L’appel 5 utilise <code>optional.auth</code>. Pour chaque corps JSON, ajouter <code>Content-Type: application/json</code>. Les requêtes <code>GET</code> du parcours s’envoient sans corps.</p>
+</section>
+<section id="connexion">
+  <h2>1. Connexion et renouvellement</h2>
+  <pre><code>POST /oauth/token
+Accept: application/json
+Content-Type: application/json
+
+{
+  "grant_type": "password",
+  "client_id": "&lt;id&gt;",
+  "client_secret": "&lt;secret&gt;",
+  "username": "&lt;email&gt;",
+  "password": "&lt;password&gt;",
+  "scope": ""
+}</code></pre>
+  <p>Utiliser les identifiants OAuth d’un client Passport configuré pour les voyageurs. La réponse contient <code>access_token</code>, <code>refresh_token</code>, <code>token_type</code> et <code>expires_in</code> en secondes. myNativ configure une durée de 12 heures pour le jeton d’accès. Utiliser <code>expires_in</code> pour piloter le renouvellement.</p>
+  <pre><code>POST /oauth/token
+Accept: application/json
+Content-Type: application/json
+
+{
+  "grant_type": "refresh_token",
+  "client_id": "&lt;id&gt;",
+  "client_secret": "&lt;secret&gt;",
+  "refresh_token": "&lt;refresh_token&gt;",
+  "scope": ""
+}</code></pre>
+  <p>Stocker les jetons dans le stockage sécurisé du système et les remplacer ensemble après renouvellement. Centraliser le renouvellement pour que les appels parallèles partagent la même opération. Exclure les identifiants, les jetons et les réponses de voyage des journaux. Un secret embarqué dans un binaire mobile est extractible. Faire valider la stratégie de distribution du client OAuth avec l’équipe myNativ avant publication.</p>
+  <h3>Réponse <code>200 OK</code></h3>
+  <p>Le renouvellement réussi renvoie les mêmes champs.</p>
+  <pre class="json-response"><code>{
+  "token_type": "Bearer",
+  "expires_in": 43200,
+  "access_token": "&lt;access_token&gt;",
+  "refresh_token": "&lt;refresh_token&gt;"
+}</code></pre>
+</section>
+<section id="profil">
+  <h2>2. Profil et liste des demandes</h2>
+  <pre><code>POST /api/v1/clients/me
+
+{ "is_login": true }</code></pre>
+  <p>Lire <code>travels</code> directement à la racine de la réponse. La liste combine les dossiers où le voyageur est demandeur ou participant, sans doublons, triés par date de départ calculée décroissante. Elle peut être vide. Chaque entrée de <code>PreviousTravelRequestResource</code> expose notamment <code>commercial_id</code>, <code>destination_name</code>, <code>status</code>, <code>departure_date</code>, <code>return_date</code> et <code>program_name</code>. Pour les routes du dossier, utiliser <code>commercial_id</code>. Récupérer l’identifiant Galaxy via l’appel 3.</p>
+  <p>Envoyer <code>is_login: true</code> après une connexion effective. Ce drapeau met à jour la date et l’adresse IP de dernière connexion. Lors d’un simple rafraîchissement du profil, omettre le champ ou envoyer <code>false</code>.</p>
+  <h3>Réponse <code>200 OK</code></h3>
+  <p>Les champs du profil et le tableau <code>travels</code> sont à la racine. Une liste vide est représentée par <code>"travels": []</code>.</p>
+  <pre class="json-response"><code>{
+  "id": 42,
+  "firstname": "Camille",
+  "lastname": "Martin",
+  "email": "camille@example.com",
+  "language": "fr",
+  "domain": "marque.example",
+  "travels": [
+    {
+      "id": 182,
+      "commercial_id": "VOY-2026-0182",
+      "destination_name": "Maroc",
+      "program_name": "Séjour à Marrakech",
+      "nb_pax": 2,
+      "duration_days": 5,
+      "is_registered": true
+    }
+  ]
+}</code></pre>
+</section>
+<section id="detail">
+  <h2>3. Détail de la demande choisie</h2>
+  <pre><code>GET /api/v1/clients/me/travel-requests/{commercial_id}</code></pre>
+  <p>Le serveur vérifie le droit de consultation du voyageur. Lire <code>data.galaxy_quotation_id</code> comme une chaîne nullable. myNativ prend l’identifiant du devis Galaxy de référence, avec l’identifiant enregistré sur la demande en repli. Encoder les identifiants comme segments de chemin.</p>
+  <h3>Réponse <code>200 OK</code></h3>
+  <p>Pour un dossier sans référence Galaxy, la clé est renvoyée avec la valeur <code>null</code>.</p>
+  <pre class="json-response"><code>{
+  "data": {
+    "id": 182,
+    "commercial_id": "VOY-2026-0182",
+    "galaxy_quotation_id": "951234",
+    "automated_travel_diary_enabled": true
+  }
+}</code></pre>
+</section>
+<section id="carnet">
+  <h2>4. Contenu du carnet</h2>
+  <pre><code>GET /api/v1/clients/travel-requests/{commercial_id}/travel-diary</code></pre>
+  <p>Lire les rubriques sous <code>data</code>. Le chargement enregistre une consultation et peut déclencher une notification au conseiller. Déclencher cet appel à l’ouverture du carnet.</p>
+  <dl>
+    <dt>Couverture et destination</dt><dd><code>cover</code>, <code>cover_pages</code>, <code>destination</code>, <code>brand</code>, <code>transfer_photo</code>, <code>farewell_photo</code> et <code>is_kolet_enabled</code>.</dd>
+    <dt>Informations pratiques</dt><dd><code>contacts_page</code>, <code>before_departure_page</code>, <code>useful_info_page</code>, <code>lifestyle_pages</code>, <code>culture_customs_page</code> et <code>vocabulary_page</code>.</dd>
+    <dt>Contenus de destination</dt><dd><code>experiences_page</code>, <code>culinary_specialties_page</code> et <code>favorite_books</code>.</dd>
+    <dt>Billets et documents</dt><dd><code>documents_page.has_documents</code> signale la disponibilité. <code>documents_page.categories[]</code> contient les catégories renseignées, chacune avec <code>key</code>, <code>label</code> et <code>items[]</code>. Chaque document expose <code>id</code>, <code>name</code>, <code>subtitle</code>, <code>date</code>, <code>time</code> et <code>download_url</code>. Afficher l’action de téléchargement quand l’URL est présente. Traiter la date comme un libellé localisé.</dd>
+  </dl>
+  <h3>Réponse <code>200 OK</code></h3>
+  <p>Les dates de la couverture suivent le format <code>YYYY-MM-DD</code>. La date d’un document est un libellé localisé et son heure, si présente, suit le format <code>HH:mm</code>. Sans documents, <code>has_documents</code> vaut <code>false</code> et <code>categories</code> est vide.</p>
+  <pre class="json-response"><code>{
+  "data": {
+    "destination": {
+      "name": "Maroc",
+      "definite_article": "le",
+      "preposition_of_place": "au",
+      "partitive_article": "du"
+    },
+    "brand": {
+      "id": 8,
+      "name": "Marque Démo",
+      "domain": "marque.example"
+    },
+    "cover": {
+      "travel_title": "Votre voyage au Maroc",
+      "departure_at": "2027-02-03",
+      "ending_at": "2027-02-07",
+      "traveler_name": "Camille Martin",
+      "images": [
+        null,
+        null,
+        null
+      ]
+    },
+    "cover_pages": {
+      "your_travel": {
+        "photo": null
+      },
+      "practical": {
+        "photo": null
+      },
+      "tickets_documents": {
+        "photo": null,
+        "available": true
+      },
+      "extend_travel": {
+        "photo": null
+      }
+    },
+    "contacts_page": {
+      "agency_emergency_phone": null,
+      "emergency_services": [],
+      "assistance_lines": []
+    },
+    "documents_page": {
+      "has_documents": true,
+      "categories": [
+        {
+          "key": "transfer",
+          "label": "Transferts",
+          "items": [
+            {
+              "id": 27,
+              "name": "Transfert vers l’hôtel",
+              "subtitle": null,
+              "date": "03 févr. 2027",
+              "time": "14:30",
+              "download_url": "https://api.example/document-demo"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}</code></pre>
+</section>
+<section id="galaxy">
+  <h2>5. Itinéraire et prestations Galaxy</h2>
+  <pre><code>POST /api/v1/clients/galaxy-quotation-data/{galaxy_quotation_id}
+
+{ "quotationId": null, "needJsonFormat": false }</code></pre>
+  <p><code>quotationId</code> désigne un identifiant interne de devis myNativ. Garder <code>null</code> pour la sélection automatique d’un devis compatible selon son état et sa visibilité. <code>needJsonFormat: false</code> sélectionne le format transformé pour l’affichage. Avec <code>true</code>, le service renvoie le format brut Galaxy.</p>
+  <dl>
+    <dt>Résumé et itinéraire</dt><dd><code>payload</code>, <code>steps</code> et <code>preview</code>.</dd>
+    <dt>Prestations</dt><dd><code>hostings</code>, <code>transfers</code>, <code>carRentals</code> et <code>carRentalsReturn</code>.</dd>
+    <dt>Informations complémentaires</dt><dd><code>map</code>, <code>consultant</code>, <code>projectId</code>, <code>needCustomInfo</code> et <code>choices</code>.</dd>
+  </dl>
+  <p>Ces clés sont à la racine de la réponse. Envoyer le jeton du voyageur même avec l’authentification facultative. Si le serveur ne reconnaît aucun dossier lié que le voyageur peut consulter, le format transformé est anonymisé et peut être renvoyé avec un statut <code>200</code>.</p>
+  <h3>Réponse <code>200 OK</code></h3>
+  <p>Chaque entrée de <code>steps[].items</code> expose <code>type</code> et <code>data</code>. Le type détermine les champs de <code>data</code>. Utiliser <code>stepStartDate</code> et <code>stepEndDate</code> pour traiter les dates des étapes. Les champs <code>payload.start_date</code> et <code>payload.end_date</code> sont des libellés au format <code>JJ/MM/AAAA</code>.</p>
+  <pre class="json-response"><code>{
+  "payload": {
+    "quotation_name": "Votre voyage au Maroc",
+    "has_quotation": false,
+    "destination_name": "Votre voyage au Maroc",
+    "destination_code": "MAR",
+    "total_days": 5,
+    "total_nights": 4,
+    "nb_pax": 2,
+    "start_date": "03/02/2027",
+    "end_date": "07/02/2027"
+  },
+  "steps": [
+    {
+      "stepId": 101,
+      "stepTitle": "Marrakech",
+      "stepStartDate": "2027-02-03",
+      "stepEndDate": "2027-02-07",
+      "stepAdvisorTips": null,
+      "isLiaison": false,
+      "items": [
+        {
+          "type": "transfer",
+          "data": {
+            "lineId": 51,
+            "name": "Transfert vers l’hôtel",
+            "date": null,
+            "city": "Marrakech",
+            "isOption": false
+          }
+        }
+      ],
+      "cruiseContext": null
+    }
+  ],
+  "preview": [],
+  "hostings": [],
+  "carRentals": [],
+  "carRentalsReturn": [],
+  "transfers": [
+    {
+      "lineId": 51,
+      "name": "Transfert vers l’hôtel",
+      "date": null,
+      "city": "Marrakech",
+      "isOption": false
+    }
+  ],
+  "map": "https://maps.example/carte-demo",
+  "consultant": null,
+  "projectId": "951234",
+  "needCustomInfo": false,
+  "choices": {
+    "options": [],
+    "alternatives": [],
+    "basePrice": null,
+    "selectedOptionLineIds": [],
+    "selectedAlternativeLineIds": [],
+    "canEdit": false
+  }
+}</code></pre>
+</section>
+<section id="erreurs">
+  <h2>États et erreurs côté mobile</h2>
+  <dl>
+    <dt>401 · Session ou origine</dt><dd>Pour une session expirée, renouveler les jetons et rejouer l’appel une fois. Pour <code>{"error":"Unauthorized domain"}</code>, vérifier la configuration d’<code>Origin</code>. Si le renouvellement échoue, revenir à la connexion.</dd>
+    <dt>403 · Accès au détail refusé</dt><dd>Afficher l’indisponibilité du dossier et permettre de revenir à la liste.</dd>
+    <dt>404 · Ressource introuvable</dt><dd>Vérifier l’identifiant et le type de route. Une origine reconnue sans marque correspondante peut donner <code>Brand not found</code>. Un <code>quotationId</code> explicite introuvable, incompatible ou invisible peut également donner <code>404</code>.</dd>
+    <dt>422 · Validation ou projet Galaxy incomplet</dt><dd>Vérifier les types du corps de requête. Pour Galaxy, un projet sans étapes ou sans destination peut aussi provoquer ce statut.</dd>
+    <dt>Réseau, délai dépassé ou erreur serveur</dt><dd>Gérer un état de chargement, de réussite et d’erreur par appel. Conserver les rubriques ou l’itinéraire déjà chargés et proposer une relance de la partie en échec.</dd>
+  </dl>
+</section>
+<section id="sources">
+  <h2>Sources dans myNativ</h2>
+  <ul>
+    <li><code>routes/api/api_v1.php</code> et <code>app/Http/Middleware/Api/V1/TravelersApi.php</code> pour les routes et la résolution de la marque.</li>
+    <li><code>app/Providers/AuthServiceProvider.php</code> pour la configuration Passport.</li>
+    <li><code>app/Http/Controllers/Api/V1/Travelers/AuthController.php</code> et <code>app/Http/Resources/Api/V1/TravelRequest/</code> pour le profil, la liste et les champs du dossier.</li>
+    <li><code>app/Http/Resources/Api/V1/TravelDiary/</code> et <code>tests/Feature/Api/V1/TravelDiary/TravelDiaryControllerTest.php</code> pour le contrat du carnet.</li>
+    <li><code>app/Http/Requests/Api/V1/Quotation/GetGalaxyQuotationDataRequest.php</code> et <code>app/Services/GalaxyService.php</code> pour le choix du devis, l’anonymisation et le format Galaxy.</li>
+  </ul>
+</section>
+</main>
+<footer>Contrat relevé dans le code myNativ le 27 novembre 2026.</footer>
+</body>
+</html>
